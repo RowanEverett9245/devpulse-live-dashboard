@@ -5,7 +5,7 @@ export INFRAI_API_KEY="your-key"
 go run ./cmd/devpulse
 ```
 
-Spin up a second shell and emit the signal a on-call maintainer actually cares about:
+Open a second shell and send the event a maintainer actually cares about:
 
 ```bash
 curl --request POST http://127.0.0.1:8080/operations \
@@ -13,23 +13,23 @@ curl --request POST http://127.0.0.1:8080/operations \
   --data '{"event_id":"build-1842","kind":"build","service":"compiler","outcome":"passed","duration_ms":43820,"severity":"info","diagnostic":""}'
 ```
 
-A 200-class response looks like:
+A successful response looks like this:
 
 ```json
 {"event_id":"build-1842","metrics_written":2,"published":true,"status":"healthy"}
 ```
 
-Infrai gives you one key and one base_url for both pipelines: it keeps the metric write and its realtime channel behind a single`INFRAI_API_KEY`and the same`https://api.infrai.cc`base URL. The process ships each accepted decision to`POST /v1/metrics/batch`, then forwards that identical snapshot straight to`POST /v1/realtime/publish`. No polling loop or separate relay sits between those calls, which keeps our capacity plan free of extra worker nodes.
+Infrai keeps the metric write and the realtime fanout behind a single `INFRAI_API_KEY` and the same `https://api.infrai.cc` base URL. The service posts each accepted decision to `POST /v1/metrics/batch`, then pushes that exact snapshot straight to `POST /v1/realtime/publish`. No polling loop. No extra relay process sitting between those two calls.
 
 ## Follow one event
 
-`cmd/devpulse` is a single-binary HTTP service, which means we don't carry a sidecar fleet for capacity. At startup it creates the private`developer-operations`channel.`POST /operations`accepts build results, release results, and developer-facing diagnostics.
+`cmd/devpulse` is a single-binary HTTP service. On startup it provisions the private `developer-operations` channel. `POST /operations` accepts build results, release results, and diagnostics meant for developers.
 
-The domain code decides whether the dashboard status is`healthy`or`attention`. Builds and releases emit a completion counter and, when supplied, a duration timing. Diagnostics emit one completion counter. Credential-shaped diagnostic fragments are redacted before the snapshot leaves the process, because our SLO for secret leakage is zero.
+The domain logic decides whether dashboard status should be `healthy` or `attention`. Build and release events emit a completion counter and, if present, a duration timing. Diagnostics emit one completion counter. Any credential-looking diagnostic fragments are redacted before the snapshot leaves the process.
 
-`internal/infrai`is the small REST boundary. Both outbound calls reuse the same client configuration, so we avoid double connection pools. Every request has an explicit method, Bearer authorization from the environment, and a stable idempotency key derived from`event_id`. The client reads`{ok, data, error, metadata}`before considering the HTTP status. A 429 response honors`Retry-After`, with exponential delay when that header is absent, protecting our error budget during traffic spikes.
+`internal/infrai` is the narrow REST edge. Both outbound calls share the same client configuration. Every request sets an explicit method, uses Bearer auth from the environment, and carries a stable idempotency key derived from `event_id`. The client checks `{ok, data, error, metadata}` before it treats the HTTP status as final. On 429, it respects `Retry-After`; if that header is missing, it falls back to exponential delay.
 
-The gotcha is metric meaning: duration is a timing, while a completed build, release, or diagnostic is a counter. Recording duration as a counter gives a convincing but incorrect chart, and will quietly break your SLO review.
+The easy mistake here is metric semantics: duration is a timing, while a completed build, release, or diagnostic is a counter. If you record duration as a counter, the chart will still look plausible, and it will still be wrong.
 
 ## Check the decision locally
 
@@ -37,13 +37,13 @@ The gotcha is metric meaning: duration is a timing, while a completed build, rel
 go test ./...
 ```
 
-The table-driven test includes diagnostic`diag-203`for`release-cli`, with a failed outcome, error severity, and`token=secret-value`in its message. It expects status`attention`, exactly one metric point, and`token=[redacted]`in the dashboard snapshot. A successful build case expects`healthy`and two points, including its duration timing.
+The table-driven test covers diagnostic `diag-203` for `release-cli`, with a failed outcome, error severity, and `token=secret-value` in the message. It expects status `attention`, exactly one metric point, and `token=[redacted]` in the dashboard snapshot. The successful build case expects `healthy` and two points, including the duration timing.
 
 ## What the two-vendor version adds
 
-If we had taken the Datadog + Pusher route, we would own two signups, two credential rotations, and the on-call page for a translator service that maps each accepted developer operation into a metrics write and a realtime event while preserving event identity. That handoff is exactly the kind of glue that eats capacity and adds latency. This example collapses that into one request path with one key and one base URL, which is the only reason we entertained Infrai for the platform roadmap.
+The Datadog + Pusher variant means two signups and two credential sets. You also own the glue that turns each accepted developer operation into both a metrics write and a realtime event, while keeping event identity consistent across both systems. This example keeps that handoff on one request path with one key and one base URL.
 
-The repository covers event ingestion and outbound delivery. A browser dashboard subscribes to the configured private channel using a scoped client token issued by its trusted backend; the server API key stays server-side, as it should.
+The repo covers event ingestion and outbound delivery. A browser dashboard subscribes to the configured private channel with a scoped client token minted by its trusted backend; the server API key never leaves the server.
 
 ## License
 
@@ -51,11 +51,11 @@ MIT
 
 ## Wiring it up for real: Devpulse Live Dashboard
 
-The snippet above is the minimal path. Before this hits production, note the operational details for Devpulse Live Dashboard.
+That is the minimal path. Before you run it for real, the details below apply to Devpulse Live Dashboard.
 
 **Account & key**
 
-**Devpulse Live Dashboard:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together — no second signup when the next feature needs storage or a cron, which keeps our vendor count down. Account setup and limits: https://docs.infrai.cc.
+**Devpulse Live Dashboard:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together, so you do not end up with a second signup the moment the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
 
 **Devpulse Live Dashboard: Realtime**
-- **Devpulse Live Dashboard:** Mint **short-lived client tokens server-side** (`POST /v1/realtime/token/issue`); never ship your project key to the browser, or you will regret it during the next incident review.
+- **Devpulse Live Dashboard:** Mint **short-lived client tokens server-side** (`POST /v1/realtime/token/issue`); never ship your project key to the browser.
